@@ -1,0 +1,158 @@
+# 必要ライブラリをインポート
+import hub
+from hub import BT_VCP
+from spike import PrimeHub, MotorPair, ForceSensor, ColorSensor, Motor
+from spike.control import wait_for_seconds
+
+# ライントレースを行い、ジャイロデータ配列と反射光データ配列を作成する関数
+def linetrace_and_getcolor(set_steer, ref_clock, yaw_clock, ref_dn, gyro_dn):
+    ref_list = []
+    yaw_list = []
+    data_cycle = 0
+    one_cycle = False
+    while force.is_pressed() != True and one_cycle != True :
+        ref = color.get_reflected_light()
+        if ref >= 63:
+            motor_pair.start(set_steer)
+        else:
+            motor_pair.start(set_steer * (-1))
+
+        if data_cycle % ref_clock == 0 and len(ref_list) < ref_dn:
+            ref_val = color.get_reflected_light()
+            ref_list.append(ref_val)
+
+        if data_cycle % yaw_clock == 0 and len(yaw_list) < gyro_dn:
+            yaw_val = hub.status()['yaw_pitch_roll'][0]
+            yaw_list.append(yaw_val)
+            one_cycle = judge_one_cycle(yaw_list)
+        data_cycle += 1
+    motor_pair.stop()
+    return ref_list,yaw_list
+
+def search_start_angle():
+    Hub.speaker.beep(70, 0.5)
+    motorD = Motor('E')
+    motorC = Motor('F')
+    ref = color.get_reflected_light()
+    pow = 7
+    if ref < 63:
+        Hub.speaker.beep(70, 0.5)
+        motor_pair.start(-35)
+        wait_for_seconds(0.1)
+        motor_pair.stop()
+    while True: 
+        ref = color.get_reflected_light()
+        if ref < 63:
+            #motor_pair.start(1)
+            motorD.stop()
+            motorC.start(pow)
+        elif ref > 63:
+            #motor_pair.start(-1)
+            motorC.stop()
+            motorD.start(pow*(-1))
+            ref = color.get_reflected_light()
+            if ref <= 62:
+                break
+    motor_pair.stop()
+
+def judge_one_cycle(yaw_list):
+    #Hub.speaker.beep(70, 0.5)
+    one_cycle = False
+    cnv_list = []
+    first_val = yaw_list[0]
+    for yaw in yaw_list:
+        if yaw < 0:
+            yaw = 360 + yaw
+
+        if yaw < first_val:
+            diff = first_val - yaw
+            result = 360 -diff
+        else :
+            result = yaw - first_val
+        cnv_list.append(result)
+
+    if len(cnv_list) >= 100 :
+        gap = cnv_list[-3] + cnv_list[-2] + cnv_list[-1]
+        if gap >= 1030:
+            one_cycle = True
+
+    return one_cycle
+
+
+# PCへメッセージを送信する関数
+def send_message(serial, data_list1):
+    wait_for_seconds(0.1)
+    recv_msg = "+++" + str(data_list1) + "+++@"
+    serial.write(recv_msg.encode())
+    #Hub.speaker.beep(70, 0.5)
+
+# PCからメッセージを受信する関数
+def receive_message(serial,feed_flag):
+    message = ""
+    feed_val = 0
+    while True:
+        msg = serial.readline()
+        if msg == None:
+            continue
+
+        if feed_flag == True:
+            Hub.speaker.beep(50, 1)
+            msg = msg.decode("utf-8")
+            message = message + msg
+            if message[-1:] == "+":
+                message = message.rstrip("+")
+                feed_val = round(float(message))
+                break
+        else :
+            msg = msg.decode("utf-8")
+            message = message + msg
+            help_flag = False
+            if message[-1:] == "+":
+                message = message.rstrip("+")
+                break
+    return feed_val,message
+
+#実行部分
+#***-------------------------------------------------------
+
+# SPIKEと変数を初期化
+Hub = PrimeHub()
+#old_val = hub.status()['yaw_pitch_roll'][0]
+motor_pair = MotorPair('E','F')
+
+color = ColorSensor('C')
+force = ForceSensor('A')
+motor_pair.set_default_speed(speed=30)
+motor_pair.set_stop_action('coast')
+ser = BT_VCP(0)
+feed_flag = False
+set_steer = 90
+ref_dn = 200
+yaw_dn = 200
+ref_clock = 8
+yaw_clock = 30
+steer_list = []
+
+#プログラム実行時確認音
+Hub.speaker.beep(60, 1)
+
+while True:
+    # PCからメッセージを受信しステアリング値を更新する処理
+    feed_val,message = receive_message(ser,feed_flag)
+    Hub.speaker.beep(60, 1)
+    set_steer = set_steer - feed_val
+    steer_list.append(set_steer)
+    # ライトレースを行い、反射光とジャイロデータを取得する処理
+    ref_list, yaw_list = linetrace_and_getcolor(set_steer,ref_clock,yaw_clock,ref_dn,yaw_dn)
+    search_start_angle()
+    
+    # PCへ反射光とジャイロデータを送信する処理
+    send_message(ser, ref_list)
+    feed_val,message = receive_message(ser,feed_flag=False)
+    send_message(ser, yaw_list)
+    feed_val,message = receive_message(ser,feed_flag=False)
+    send_message(ser, steer_list)
+    Hub.speaker.beep(60, 1)
+    # SPIKEが一周するとフィードバックモードに変更
+    feed_flag = True
+#-------------------------------------------------------***
